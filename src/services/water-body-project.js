@@ -70,14 +70,20 @@ async function selectedPartner(db, id, type, required) {
   const types = [partner.partnerType, ...(partner.partnerTypes || [])].filter(Boolean);
   if (!types.includes(type)) fail(400, `The selected partner is not a ${type} partner.`);
   let partnerOrgId = partner.orgId || partner.organizationId || null;
-  if (!partnerOrgId && partner.name) {
+  let partnerOrg = null;
+  if (partnerOrgId) {
+    const orgSnapshot = await db.collection('organizations').doc(partnerOrgId).get();
+    partnerOrg = orgSnapshot.exists ? orgSnapshot.data() : null;
+  } else if (partner.name) {
     const matchingOrg = await db.collection('organizations').where('name', '==', partner.name).limit(1).get();
     partnerOrgId = matchingOrg.docs[0]?.id || null;
+    partnerOrg = matchingOrg.docs[0]?.data() || null;
   }
   return {
     partnerId: id,
     name: partner.name || id,
     partnerOrgId,
+    logoUrl: partner.logoUrl || partner.logo || partner.imageUrl || partnerOrg?.logoUrl || null,
     access: partner.access || (type === 'implementation' ? 'write' : 'read_only'),
     role: type,
   };

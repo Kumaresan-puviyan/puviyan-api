@@ -498,6 +498,10 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
       outcomes: [...new Set(outcomes)],
       implementationPartnerId: implementationPartner?.partnerId ?? null,
       implementationPartnerName: implementationPartner?.name ?? null,
+      implementationPartners: implementationPartner
+        ? [{ ...implementationPartner, partnerType: 'implementation' }]
+        : [],
+      actionOwnerOrgName: org.data().name || orgId,
       supportingPartnerIds: supportingPartners.map((partner) => partner.partnerId),
       supportingPartners: supportingPartners.map(({ partnerOrgId, ...partner }) => partner),
       managedServicePartnerId: managedService?.partnerId ?? null,
@@ -795,7 +799,74 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
       if (contextStoragePath) [result.contextPhotoUrl] = await getBucket().file(contextStoragePath).getSignedUrl({ action: 'read', expires: Date.now() + 15 * 60 * 1000 });
       return result;
     }));
-    res.json({ project: { id: ref.id, ...project, outcomeDetails: outcomes.docs.map(serialise), projectPartners: partners.docs.map(serialise), carbonImpact: impact?.summary || null }, events: sortLatest(events.docs.map(serialise)), trees: sortLatest(records), activity: activity.docs.map(serialise) });
+    const creatorUid = project.createdByUid || project.createdBy || null;
+    let creatorName = project.createdByName || '';
+    let creatorOrganisationName = project.createdByOrganisationName || project.createdByOrgName || '';
+    const projectOrgSnapshot = project.orgId
+      ? await db.collection('organizations').doc(project.orgId).get()
+      : null;
+    const projectOrg = projectOrgSnapshot?.exists ? projectOrgSnapshot.data() : {};
+    if (creatorUid) {
+      const [v2Creator, partnerCreator] = await Promise.all([
+        db.collection('partnerV2Users').doc(creatorUid).get(),
+        db.collection('partnerUsers').doc(creatorUid).get(),
+      ]);
+      const creator = v2Creator.exists ? v2Creator.data() : partnerCreator.exists ? partnerCreator.data() : {};
+      creatorName = creatorName || creator.displayName || creator.name || '';
+      const creatorOrgId = creator.orgId || creator.organizationId || project.orgId;
+      if (!creatorOrganisationName && creatorOrgId) {
+        const creatorOrg = creatorOrgId === project.orgId
+          ? projectOrg
+          : (await db.collection('organizations').doc(creatorOrgId).get()).data();
+        creatorOrganisationName = creatorOrg?.name || creatorOrg?.organizationName || '';
+      }
+      if (!creatorName) {
+        try {
+          const authUser = await auth.getUser(creatorUid);
+          creatorName = authUser.displayName || '';
+        } catch (_) { /* A deleted or legacy account may have no Auth profile. */ }
+      }
+    }
+    const hydratePartner = async (item) => {
+      const partner = { ...item };
+      let orgId = partner.partnerOrgId || partner.orgId || partner.organizationId || null;
+      if (!orgId && partner.partnerId) {
+        const directoryEntry = await db.collection('partnerDirectory').doc(partner.partnerId).get();
+        const directoryData = directoryEntry.exists ? directoryEntry.data() : {};
+        orgId = directoryData.orgId || directoryData.organizationId || null;
+        partner.logoUrl = partner.logoUrl || directoryData.logoUrl || directoryData.logo || directoryData.imageUrl || null;
+      }
+      if (!partner.logoUrl && orgId) {
+        const orgEntry = orgId === project.orgId
+          ? projectOrgSnapshot
+          : await db.collection('organizations').doc(orgId).get();
+        partner.logoUrl = orgEntry?.data()?.logoUrl || null;
+      }
+      return partner;
+    };
+    const implementationPartners = await Promise.all(
+      (Array.isArray(project.implementationPartners) && project.implementationPartners.length
+        ? project.implementationPartners
+        : project.implementationPartnerId
+          ? [{ partnerId: project.implementationPartnerId, name: project.implementationPartnerName, partnerType: 'implementation' }]
+          : []).map(hydratePartner),
+    );
+    const supportingPartners = await Promise.all(
+      (Array.isArray(project.supportingPartners) ? project.supportingPartners : []).map(hydratePartner),
+    );
+    const projectResponse = {
+      id: ref.id,
+      ...project,
+      actionOwnerOrgName: project.actionOwnerOrgName || projectOrg.name || projectOrg.organizationName || project.orgId || '',
+      ...(creatorName ? { createdByName: creatorName } : {}),
+      ...(creatorOrganisationName ? { createdByOrganisationName: creatorOrganisationName } : {}),
+      implementationPartners,
+      supportingPartners,
+      outcomeDetails: outcomes.docs.map(serialise),
+      projectPartners: partners.docs.map(serialise),
+      carbonImpact: impact?.summary || null,
+    };
+    res.json({ project: projectResponse, events: sortLatest(events.docs.map(serialise)), trees: sortLatest(records), activity: activity.docs.map(serialise) });
   }));
   // Tree planting-site actions and evidence use a separate namespace from
   // water-body outcomes and planting records. All files remain in the private
