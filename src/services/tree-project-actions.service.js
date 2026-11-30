@@ -118,17 +118,19 @@ function createTreeProjectActions({ db, getBucket }) {
       error.status = 400;
       throw error;
     }
-    const mimeType = file.mimetype;
-    const isPdf = mimeType === 'application/pdf' && file.buffer.subarray(0, 5).toString() === '%PDF-';
     const detectedImageType = detectImageType(file.buffer);
-    const isImage = detectedImageType != null && detectedImageType === mimeType;
+    const isPdf = file.buffer.subarray(0, 5).toString() === '%PDF-';
+    // Use the file signature as the source of truth. Android camera/file
+    // providers can label JPEGs as application/octet-stream or image/jpg.
+    const mimeType = isPdf ? 'application/pdf' : detectedImageType;
+    const isImage = detectedImageType != null;
     if (!isPdf && !isImage) {
       const error = new Error('Upload a JPEG, PNG, WebP image or PDF document.');
       error.status = 400;
       throw error;
     }
-    if (file.size > (isPdf ? 15 : 8) * 1024 * 1024) {
-      const error = new Error(isPdf ? 'Choose a document smaller than 15 MB.' : 'Choose an image smaller than 8 MB.');
+    if (file.size > 15 * 1024 * 1024) {
+      const error = new Error(isPdf ? 'Choose a document smaller than 15 MB.' : 'Choose an image smaller than 15 MB.');
       error.status = 400;
       throw error;
     }
@@ -136,7 +138,7 @@ function createTreeProjectActions({ db, getBucket }) {
     const evidenceId = crypto.randomUUID();
     const storagePath = `partner-projects/${orgId}/${projectRef.id}/site-actions/${actionId}/${evidenceId}.${safeExtension}`;
     const storageFile = getBucket().file(storagePath);
-    await storageFile.save(file.buffer, { resumable: false, contentType: mimeType, metadata: { cacheControl: 'private, max-age=0' } });
+    await storageFile.save(file.buffer, { resumable: false, contentType: mimeType, metadata: { cacheControl: 'private, max-age=604800, immutable' } });
     const now = new Date().toISOString();
     const evidence = {
       projectId: projectRef.id,

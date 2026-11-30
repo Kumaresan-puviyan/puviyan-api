@@ -140,6 +140,7 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
       if (collaborationAccess && (!c.providerCanWrite || collaborationAccess !== 'write')) fail(403, 'Your approved roles allow viewing only.');
       if (assignedPartner && assignedPartner.access !== 'write') fail(403, 'This partner has view-only access to the project.');
     }
+    await ensureProjectCode(ref, project);
     return { ref, project, assignedPartner, isOwner };
   }
   router.get('/projects/:id/report/map', wrap(async (req, res) => {
@@ -247,6 +248,81 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
   }
   const serialise = snapshot => ({ id: snapshot.id, ...snapshot.data() });
   const sortLatest = list => list.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  const identifierSequences = db.collection('partnerIdentifierSequences');
+  const organisationCode = (org, orgId) => String(org?.identifierCode || org?.orgCode || org?.shortCode || org?.code || org?.name || orgId)
+    .toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 3) || 'ORG';
+  const projectTypeCode = scope => scope === 'plant_trees' ? 'TRE' : 'WBR';
+  const dateCode = value => new Date(value || Date.now()).toISOString().slice(0, 10).replace(/-/g, '');
+  async function projectCountForOrg(orgId) {
+    const query = projects.where('orgId', '==', orgId);
+    if (typeof query.count === 'function') return (await query.count().get()).data().count;
+    return (await query.limit(500).get()).size;
+  }
+  async function allocateProjectCode(orgId, scope, createdAt, existingProject = false) {
+    const orgSnapshot = await db.collection('organizations').doc(orgId).get();
+    const code = organisationCode(orgSnapshot.data(), orgId);
+    const sequenceRef = identifierSequences.doc(orgId);
+    const existingCount = await projectCountForOrg(orgId);
+    return db.runTransaction(async tx => {
+      const sequence = await tx.get(sequenceRef);
+      const current = sequence.data() || {};
+      const initial = existingProject ? Math.max(0, existingCount - 1) : existingCount;
+      const number = (Number.isInteger(current.nextProjectNumber) ? current.nextProjectNumber : initial) + 1;
+      tx.set(sequenceRef, { orgCode: current.orgCode || code, nextProjectNumber: number, updatedAt: new Date().toISOString() }, { merge: true });
+      return `${current.orgCode || code}_PRJ${String(number).padStart(5, '0')}_${projectTypeCode(scope)}_${dateCode(createdAt)}`;
+    });
+  }
+  async function ensureProjectCode(ref, project) {
+    if (project.projectCode) return project.projectCode;
+    const orgSnapshot = await db.collection('organizations').doc(project.orgId).get();
+    const code = organisationCode(orgSnapshot.data(), project.orgId);
+    const sequenceRef = identifierSequences.doc(project.orgId);
+    const existingCount = await projectCountForOrg(project.orgId);
+    const projectCode = await db.runTransaction(async tx => {
+      const currentProject = await tx.get(ref);
+      if (currentProject.data()?.projectCode) return currentProject.data().projectCode;
+      const sequence = await tx.get(sequenceRef);
+      const current = sequence.data() || {};
+      const initial = Math.max(0, existingCount - 1);
+      const number = (Number.isInteger(current.nextProjectNumber) ? current.nextProjectNumber : initial) + 1;
+      const allocated = `${current.orgCode || code}_PRJ${String(number).padStart(5, '0')}_${projectTypeCode(project.scope)}_${dateCode(project.createdAt)}`;
+      tx.set(sequenceRef, { orgCode: current.orgCode || code, nextProjectNumber: number, updatedAt: new Date().toISOString() }, { merge: true });
+      tx.set(ref, { projectCode: allocated }, { merge: true });
+      return allocated;
+    });
+    project.projectCode = projectCode;
+    return projectCode;
+  }
+  async function ensureTreeCodes(projectRef, project, treeDocs) {
+    const missing = treeDocs.filter(doc => !doc.data().treeCode);
+    if (!missing.length) return {};
+    const existingSequence = Math.max(0, ...treeDocs.map(doc => {
+      const match = /_TRE(\d{7})$/.exec(doc.data().treeCode || '');
+      return match ? Number(match[1]) : 0;
+    }));
+    const projectPrefix = /^(.+_PRJ\d{5})/.exec(project.projectCode || '')?.[1] || projectRef.id;
+    const codes = {};
+    for (let offset = 0; offset < missing.length; offset += 400) {
+      const chunk = missing.slice(offset, offset + 400);
+      const assigned = await db.runTransaction(async tx => {
+        const projectSnapshot = await tx.get(projectRef);
+        const treeSnapshots = await tx.getAll(...chunk.map(doc => doc.ref));
+        let sequence = Math.max(Number.isInteger(projectSnapshot.data()?.treeSequence) ? projectSnapshot.data().treeSequence : 0, existingSequence);
+        const result = {};
+        for (const treeSnapshot of treeSnapshots) {
+          if (!treeSnapshot.exists || treeSnapshot.data().treeCode) continue;
+          sequence += 1;
+          const treeCode = `${projectPrefix}_TRE${String(sequence).padStart(7, '0')}`;
+          tx.set(treeSnapshot.ref, { treeCode }, { merge: true });
+          result[treeSnapshot.id] = treeCode;
+        }
+        tx.set(projectRef, { treeSequence: sequence }, { merge: true });
+        return result;
+      });
+      Object.assign(codes, assigned);
+    }
+    return codes;
+  }
   router.get('/me', wrap(async (req, res) => {
     const c = req.context;
     const collaboratorLinks = c.orgId ? await db.collection('partnerV2Collaborators').where('providerOrgId', '==', c.orgId).limit(500).get() : { docs: [] };
@@ -282,7 +358,27 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
     const visible = projectSnapshot.docs
       .filter(doc => !c.departmentScoped || c.departmentIds.includes(doc.data().departmentId))
       .filter(doc => !c.collaborations?.[doc.data().orgId] || Object.hasOwn(c.collaborations, doc.data().orgId));
-    res.json(await carbonImpact.calculateOrganisation(orgId, visible));
+    const actionCounts = await Promise.all(visible.map(async doc => {
+      const project = doc.data();
+      if (project.scope === 'water_body_rejuvenation') {
+        const actionCollection = doc.ref.collection('actions');
+        if (typeof actionCollection.count === 'function') {
+          return (await actionCollection.count().get()).data().count;
+        }
+        return (await actionCollection.limit(500).get()).size;
+      }
+      const selected = Array.isArray(project.plantingSitePreparation) ? project.plantingSitePreparation : [];
+      const snapshot = await doc.ref.collection('treeSiteActions').get();
+      const configured = new Set(selected.map(item => String(item).trim().toLowerCase()).filter(Boolean));
+      for (const action of snapshot.docs) {
+        if (action.data().custom === true && action.data().name) configured.add(String(action.data().name).trim().toLowerCase());
+      }
+      if (project.droneSurveyEnabled === true) configured.add('drone-survey');
+      return configured.size;
+    }));
+    const impact = await carbonImpact.calculateOrganisation(orgId, visible);
+    impact.summary.totalActions = actionCounts.reduce((total, count) => total + count, 0);
+    res.json(impact);
   }));
   router.get('/projects', wrap(async (req, res) => {
     const c = req.context;
@@ -339,6 +435,7 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
       const built = await buildWaterBodyProject(req.body, { db, orgId, uid: c.uid });
       built.project.actionOwnerOrgName = org.data().name || orgId;
       built.project.departmentId = departmentId;
+      built.project.projectCode = await allocateProjectCode(orgId, built.project.scope, built.project.createdAt || new Date().toISOString());
       const ref = await projects.add(built.project);
       await saveProjectRelations(ref, built.project, built.notificationPartners);
       if (built.project.status === 'baseline_pending') {
@@ -512,6 +609,7 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
       csrFinancialYear,
       csrBudget,
       orgId, departmentId, createdByUid: c.uid, createdAt: timestamp, status: 'active',
+      projectCode: await allocateProjectCode(orgId, req.body.scope, timestamp),
       updatedAt: timestamp,
       ...(boundary ? { boundary } : {}),
     };
@@ -531,6 +629,7 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
     const built = await buildWaterBodyProject(req.body, { db, orgId: current.orgId, uid: req.context.uid, existing: current });
     built.project.actionOwnerOrgName = org.data().name || current.orgId;
     built.project.departmentId = current.departmentId || null;
+    built.project.projectCode = current.projectCode || await allocateProjectCode(current.orgId, current.scope, current.createdAt, true);
     const changedFields = ['name', 'description', 'locationName', 'waterBodyType', 'totalArea', 'boundary', 'implementationPartnerId', 'supportingPartnerIds', 'assurancePartners', 'startDate', 'endDate', 'isCsr', 'csrFinancialYear', 'csrBudget', 'outcomes']
       .filter(key => JSON.stringify(current[key] ?? null) !== JSON.stringify(built.project[key] ?? null));
     await ref.set(built.project);
@@ -783,19 +882,33 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
   router.get('/projects/:id', wrap(async (req, res) => {
     const { ref, project } = await loadProject(req);
     const isWaterBody = project.scope === 'water_body_rejuvenation';
+    const treesPromise = isWaterBody
+      ? Promise.resolve({ docs: [] })
+      : ref.collection('trees').limit(500).get();
+    // The detail response only returns the first 500 tree records. Carbon
+    // calculation can use its current PIA snapshot, or do one full scan when
+    // the snapshot is stale; it should not force a full tree scan on every view.
+    const impactPromise = isWaterBody
+      ? Promise.resolve(null)
+      : treesPromise.then(snapshot => carbonImpact.calculateProject(
+          ref.id,
+          project,
+          snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })),
+        ));
     const [events, trees, outcomes, partners, impact, activity] = await Promise.all([
       isWaterBody ? Promise.resolve({ docs: [] }) : ref.collection('events').limit(500).get(),
-      isWaterBody ? Promise.resolve({ docs: [] }) : ref.collection('trees').limit(500).get(),
+      treesPromise,
       ref.collection('outcomes').limit(100).get(),
       ref.collection('partners').limit(100).get(),
-      isWaterBody ? Promise.resolve(null) : carbonImpact.calculateProject(ref.id, project),
+      impactPromise,
       ref.collection('activity').orderBy('createdAt', 'desc').limit(100).get(),
     ]);
+    const backfilledTreeCodes = isWaterBody ? {} : await ensureTreeCodes(ref, project, trees.docs);
     const records = await Promise.all(trees.docs.map(async doc => {
       const { storagePath, contextStoragePath, fingerprint, imageHashes, perceptualHash, contextPerceptualHash, captureSessionId, ...record } = doc.data();
       // Only authenticated, scoped reads mint short-lived URLs; the bucket stays private.
       const [photoUrl] = await getBucket().file(storagePath).getSignedUrl({ action: 'read', expires: Date.now() + 15 * 60 * 1000 });
-      const result = { id: doc.id, ...record, photoUrl, carbonImpact: impact?.plantings[doc.id] || null };
+      const result = { id: doc.id, ...record, treeCode: backfilledTreeCodes[doc.id] || record.treeCode || null, photoUrl, carbonImpact: impact?.plantings[doc.id] || null };
       if (contextStoragePath) [result.contextPhotoUrl] = await getBucket().file(contextStoragePath).getSignedUrl({ action: 'read', expires: Date.now() + 15 * 60 * 1000 });
       return result;
     }));
@@ -933,8 +1046,17 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
     }
     // Each attempt gets a unique object; only the transaction winner remains after a concurrent retry.
     const storagePath = `partner-projects/${project.orgId}/${ref.id}/${data.recordId}/${crypto.randomUUID()}`;
+    const treeCollection = ref.collection('trees');
+    const priorTreeCount = Number.isInteger(project.treeSequence)
+      ? project.treeSequence
+      : typeof treeCollection.count === 'function'
+        ? (await treeCollection.count().get()).data().count
+        : (await treeCollection.limit(500).get()).size;
+    const projectPrefix = /^(.+_PRJ\d{5})/.exec(project.projectCode || '')?.[1] || ref.id;
     const file = getBucket().file(storagePath);
-    await file.save(req.file.buffer, { resumable: false, contentType, metadata: { cacheControl: 'private, max-age=0' } });
+    // Object paths are immutable (random UUID), so allow the app's private
+    // image cache to reuse bytes for one day while still requiring signed URLs.
+    await file.save(req.file.buffer, { resumable: false, contentType, metadata: { cacheControl: 'private, max-age=604800, immutable' } });
     let committed = false;
     try {
       committed = await db.runTransaction(async tx => {
@@ -944,9 +1066,13 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
           return false;
         }
         const createdAt = new Date().toISOString();
+        const projectSnapshot = await tx.get(ref);
+        const treeSequence = (Number.isInteger(projectSnapshot.data()?.treeSequence) ? projectSnapshot.data().treeSequence : priorTreeCount) + 1;
+        const treeCode = `${projectPrefix}_TRE${String(treeSequence).padStart(7, '0')}`;
         const point = { projectId: ref.id, treeId: treeRef.id, orgId: project.orgId, latitude: data.latitude, longitude: data.longitude, accuracyMeters: data.accuracyMeters };
-        tx.create(treeRef, { ...data, projectId: ref.id, orgId: project.orgId, departmentId: project.departmentId || null,
+        tx.create(treeRef, { ...data, treeCode, projectId: ref.id, orgId: project.orgId, departmentId: project.departmentId || null,
           storagePath, fingerprint, createdByUid: req.context.uid, createdAt, verificationStatus: 'submitted' });
+        tx.set(ref, { treeSequence, piaTreeCarbonImpactDirty: true }, { merge: true });
         tx.create(db.collection('partnerPlantingLocations').doc(`${ref.id}_${treeRef.id}`), { ...point, geohash: geohashForLocation([data.latitude, data.longitude]), createdAt });
         return true;
       });
@@ -967,6 +1093,8 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
   router.post('/projects/:id/plantings/captures', wrap(async (req,res) => res.status(201).json(await monitoring.beginCapture(req.context,req.params.id,req.body))));
   router.post('/projects/:id/plantings', plantingUpload.fields([{name:'photo',maxCount:1},{name:'contextPhoto',maxCount:1}]), wrap(async (req,res) => {
     const photos=req.files||{}; if(!photos.photo?.[0]) fail(400,'A close-up planting photo is required.');
+    const { ref, project } = await loadProject(req, true);
+    await ensureProjectCode(ref, project);
     const result=await monitoring.baseline(req.context,req.params.id,parsePlanting(req),photos.photo[0].buffer,photos.contextPhoto?.[0]?.buffer);
     res.status(result.created?201:200).json(result);
   }));
@@ -989,7 +1117,22 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
   router.use((error, _req, res, _next) => {
     const status = error instanceof multer.MulterError ? 400 : error.status || 500;
     if (status >= 500) logger.error(error);
-    res.status(status).json({ message: error instanceof multer.MulterError ? 'Use one photo smaller than 8 MB.' : status >= 500 ? 'The service is unavailable. Please retry.' : error.message });
+    const isTreeEvidence = /\/tree-actions\/[^/]+\/evidence$/.test(_req.path);
+    if (isTreeEvidence && status < 500) {
+      logger.warn('Tree-site evidence upload rejected', {
+        status,
+        reason: error.message,
+        actionId: _req.params.actionId,
+        contentType: _req.file?.mimetype,
+        fileSize: _req.file?.size,
+      });
+    }
+    const message = error instanceof multer.MulterError
+      ? error.code === 'LIMIT_FILE_SIZE'
+        ? 'Choose an image or document smaller than 15 MB.'
+        : 'Upload one image or PDF and select a verification stage.'
+      : status >= 500 ? 'The service is unavailable. Please retry.' : error.message;
+    res.status(status).json({ message });
   });
   return router;
 }

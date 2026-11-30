@@ -226,11 +226,32 @@ function makeSummary(projectId, records, calculatedAt) {
 function createPiaTreeCarbonImpact({ db, now = () => new Date() }) {
   const projects = db.collection("partnerProjects");
 
-  async function calculateProject(projectId, project, suppliedRecords) {
+  async function calculateProject(projectId, project, suppliedRecords, suppliedRecordsComplete = false) {
     if (!project || project.scope !== "plant_trees") return null;
     const projectRef = projects.doc(projectId);
+    const cached = project.piaTreeCarbonImpact;
+    const today = now().toISOString().slice(0, 10);
+    if (
+      suppliedRecords &&
+      cached &&
+      project.piaTreeCarbonImpactDirty !== true &&
+      cached.factorVersion === FACTOR_LIBRARY_VERSION &&
+      cached.methodology === METHODOLOGY_VERSION &&
+      cached.calculationDate === today &&
+      cached.calculationId
+    ) {
+      // Per-planting values are independent, so calculate them only for the
+      // records this response returns. This avoids reading a potentially large
+      // historical snapshot document just to decorate the visible tree list.
+      const { plantings } = makeSummary(
+        projectId,
+        suppliedRecords,
+        cached.calculationTimestamp,
+      );
+      return { summary: cached, plantings };
+    }
     let records = suppliedRecords;
-    if (!records) {
+    if (!records || !suppliedRecordsComplete) {
       const snapshot = await projectRef.collection("trees").get();
       records = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
     }
@@ -272,7 +293,6 @@ function createPiaTreeCarbonImpact({ db, now = () => new Date() }) {
     } catch (error) {
       if (error.code !== 6 && error.code !== "already-exists") throw error;
     }
-    const cached = project.piaTreeCarbonImpact;
     if (
       project.piaTreeCarbonImpactDirty === true ||
       !cached ||

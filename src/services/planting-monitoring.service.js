@@ -123,7 +123,7 @@ function createPlantingMonitoring({
           .save(photo.buffer, {
             resumable: false,
             contentType: photo.contentType,
-            metadata: { cacheControl: "private, max-age=0" },
+            metadata: { cacheControl: "private, max-age=604800, immutable" },
           });
       }
       const result = await commit(paths);
@@ -495,8 +495,12 @@ function createPlantingMonitoring({
               perceptualHash: photos[0].perceptualHash,
             };
             const createdAt = stamp();
+            const treeSequence = Number.isInteger(project.treeSequence) ? project.treeSequence + 1 : 1;
+            const projectPrefix = /^(.+_PRJ\d{5})/.exec(project.projectCode || "")?.[1] || projectId;
+            const treeCode = `${projectPrefix}_TRE${String(treeSequence).padStart(7, "0")}`;
             const root = {
               ...data,
+              treeCode,
               monitoringVersion: 2,
               orgId: project.orgId,
               departmentId: project.departmentId || null,
@@ -541,6 +545,7 @@ function createPlantingMonitoring({
             };
             tx.create(ref, root);
             tx.create(obsRef, obs);
+            tx.set(projectRef, { treeSequence, piaTreeCarbonImpactDirty: true }, { merge: true });
             tx.create(locations.doc(pointId), {
               ...point,
               geohash: geohashForLocation([data.latitude, data.longitude]),
@@ -993,6 +998,7 @@ function createPlantingMonitoring({
           speciesConfirmedByUid: context.uid,
           revision: (tree.revision || 1) + 1,
         });
+        tx.set(projectRef, { piaTreeCarbonImpactDirty: true }, { merge: true });
         audit(tx, context, projectId, treeId, "planting.species.confirmed", {
           species,
           source,
