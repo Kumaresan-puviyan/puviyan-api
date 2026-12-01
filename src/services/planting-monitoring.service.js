@@ -512,7 +512,7 @@ function createPlantingMonitoring({
               ? project.treeSequence + 1
               : 1;
             const projectPrefix =
-              /^(.+_PRJ\d{5})/.exec(project.projectCode || "")?.[1] ||
+              /^(.+[-_]PRJ\d{5})/.exec(project.projectCode || "")?.[1] ||
               projectId;
             const treeCode = `${projectPrefix}_TRE${String(treeSequence).padStart(7, "0")}`;
             const root = {

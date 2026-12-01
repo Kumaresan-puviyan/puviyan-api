@@ -58,10 +58,11 @@ function member(uid, data) {
     version: data.revision,
   };
 }
-function organisation(id, data) {
+function organisation(id, data, resolvedLogoUrl = null) {
   return {
     id,
     name: data.name,
+    logoUrl: resolvedLogoUrl || data.logoUrl || null,
     accountType: data.accountType,
     accountTypes: data.accountTypes || [data.accountType],
     lineOfBusiness: data.lineOfBusiness || null,
@@ -102,6 +103,7 @@ async function requirePasswordIdentity(auth, identity) {
 function createSustainabilityAccounts({
   db,
   auth,
+  getBucket,
   now = () => new Date(),
   signupUrl = process.env.PARTNER_APP_SIGNUP_URL,
   sendInvitation = (data) =>
@@ -120,6 +122,20 @@ function createSustainabilityAccounts({
     emailOtps = db.collection('partnerV2EmailOtps');
   const legacy = (uid) => db.collection('partner_users').doc(uid);
   const time = () => now().toISOString();
+  async function resolvedOrganisationLogo(data) {
+    if (data?.logoStoragePath && typeof getBucket === 'function') {
+      try {
+        const [url] = await getBucket().file(data.logoStoragePath).getSignedUrl({
+          action: 'read',
+          expires: Date.now() + 7 * 24 * 60 * 60 * 1000,
+        });
+        return url;
+      } catch (_) {
+        return null;
+      }
+    }
+    return data?.logoUrl || null;
+  }
   function audit(tx, uid, action, orgId, target, data = {}) {
     tx.create(db.collection('partnerUserAudit').doc(), {
       actorUid: uid,
@@ -486,15 +502,70 @@ function createSustainabilityAccounts({
     },
     async account(identity) {
       const who = await session(identity);
-      return db.runTransaction(async (tx) => {
+      const result = await db.runTransaction(async (tx) => {
         const c = await access(tx, who);
         return {
           user: member(who.uid, c.user),
-          organisation: organisation(c.orgId, c.org.data()),
+          orgId: c.orgId,
+          orgData: c.org.data(),
           canManageMembers: OWNER_ROLES.includes(c.org.data().accountType) &&
             c.user.role === c.org.data().accountType && c.org.data().ownerUids.includes(who.uid),
         };
       });
+      return {
+        user: result.user,
+        organisation: organisation(result.orgId, result.orgData, await resolvedOrganisationLogo(result.orgData)),
+        canManageMembers: result.canManageMembers,
+      };
+    },
+    async organisationProfile(identity, body) {
+      const who = await session(identity);
+      fields(body, ['name', 'logoUrl']);
+      const name = text(body.name, 'Organisation name', 150);
+      const hasLogoUrl = Object.hasOwn(body, 'logoUrl');
+      let logoUrl = body.logoUrl ?? null;
+      if (hasLogoUrl && logoUrl !== null) {
+        let parsed;
+        try { parsed = new URL(logoUrl); } catch (_) { fail(400, 'Use a valid HTTPS organisation logo URL.'); }
+        if (parsed.protocol !== 'https:' || parsed.username || parsed.password || logoUrl.length > 2048) fail(400, 'Use a valid HTTPS organisation logo URL.');
+      }
+      const result = await db.runTransaction(async (tx) => {
+        const c = await access(tx, who, true);
+        const update = { name, updatedAt: time(), updatedBy: who.uid };
+        if (hasLogoUrl) Object.assign(update, { logoUrl, logoStoragePath: null });
+        tx.set(c.org.ref, update, { merge: true });
+        audit(tx, who.uid, 'sustainability.organisation.updated', c.orgId, null, { name, ...(hasLogoUrl ? { logoUrl } : {}) });
+        return { id: c.orgId, data: { ...c.org.data(), ...update } };
+      });
+      return { organisation: organisation(result.id, result.data, await resolvedOrganisationLogo(result.data)) };
+    },
+    async uploadOrganisationLogo(identity, file) {
+      const who = await session(identity);
+      if (!file?.buffer) fail(400, 'Choose an organisation logo to upload.');
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype) || file.size > 5 * 1024 * 1024) {
+        fail(400, 'Choose a PNG, JPEG or WebP logo smaller than 5 MB.');
+      }
+      if (typeof getBucket !== 'function') fail(503, 'Organisation logo storage is not configured.');
+      const c = await db.runTransaction((tx) => access(tx, who, true));
+      const bucket = getBucket();
+      const storagePath = `partner-branding/${c.orgId}/${crypto.randomUUID()}`;
+      const object = bucket.file(storagePath);
+      await object.save(file.buffer, {
+        resumable: false,
+        metadata: {
+          contentType: file.mimetype,
+          cacheControl: 'public, max-age=31536000, immutable',
+        },
+      });
+      const result = await db.runTransaction(async (tx) => {
+        const current = await access(tx, who, true);
+        if (current.orgId !== c.orgId) fail(409, 'Your organisation changed. Reload and try again.');
+        const update = { logoUrl: null, logoStoragePath: storagePath, updatedAt: time(), updatedBy: who.uid };
+        tx.set(current.org.ref, update, { merge: true });
+        audit(tx, who.uid, 'sustainability.organisation.logo_updated', c.orgId, null, {});
+        return { id: c.orgId, data: { ...current.org.data(), ...update } };
+      });
+      return { organisation: organisation(result.id, result.data, await resolvedOrganisationLogo(result.data)) };
     },
     async profile(identity, body) {
       const who = await session(identity);

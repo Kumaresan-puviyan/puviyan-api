@@ -1,4 +1,5 @@
 const express = require('express');
+const multer = require('multer');
 const { fail } = require('../services/partner-project-policy');
 const {
   createSustainabilityAccounts,
@@ -6,7 +7,8 @@ const {
 const { createAccountDeletion } = require('../services/account-deletion.service');
 function createSustainabilityRouter({ db, auth, options = {}, getBucket, logger = console }) {
   const router = express.Router(),
-    service = createSustainabilityAccounts({ db, auth, ...options });
+    service = createSustainabilityAccounts({ db, auth, getBucket, ...options });
+  const logoUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
   const accountDeletion = createAccountDeletion({ db, auth, getBucket, logger });
   const wrap = (fn) => (req, res, next) =>
     Promise.resolve(fn(req, res)).catch(next);
@@ -95,6 +97,12 @@ function createSustainabilityRouter({ db, auth, options = {}, getBucket, logger 
       res.json(await service.profile(req.identity, req.body))
     )
   );
+  router.patch('/organisation', wrap(async (req, res) =>
+    res.json(await service.organisationProfile(req.identity, req.body))
+  ));
+  router.post('/organisation/logo', logoUpload.single('logo'), wrap(async (req, res) =>
+    res.json(await service.uploadOrganisationLogo(req.identity, req.file))
+  ));
   router.delete('/account', wrap(async (req, res) =>
     res.json(await accountDeletion.deleteAccount(req.identity, req.body?.confirmation))
   ));

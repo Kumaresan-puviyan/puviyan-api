@@ -1,6 +1,7 @@
 const express = require('express');
 const multer = require('multer');
 const crypto = require('node:crypto');
+const sharp = require('sharp');
 const { fail, contextFor, assertOrg, text, validDate, projectBoundary, assertProjectBoundary, treeMetadata, imageType } = require('../services/partner-project-policy');
 
 const { getFirestore, getPartnerAuth } = require('../config/firebase.config');
@@ -32,6 +33,94 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
   const accountDeletion = createAccountDeletion({ db, auth, getBucket, logger });
   const carbonImpact = createPiaTreeCarbonImpact({ db });
   const inAppNotifications = createInAppProjectNotifications({ db });
+  const projectMapMarkerCache = new Map();
+  const resolvedLogoUrl = async (data) => {
+    if (data?.logoStoragePath) {
+      try {
+        const [url] = await getBucket().file(data.logoStoragePath).getSignedUrl({ action: 'read', expires: Date.now() + 7 * 24 * 60 * 60 * 1000 });
+        return url;
+      } catch (error) {
+        logger.warn('Organization logo URL could not be signed', { error: error.message });
+        return null;
+      }
+    }
+    return data?.logoUrl || data?.logo || data?.imageUrl || null;
+  };
+  const actionOwnerMapMarker = async (org) => {
+    const storagePath = org?.logoStoragePath;
+    if (typeof storagePath !== 'string' || !storagePath.startsWith('partner-branding/')) return null;
+    const cached = projectMapMarkerCache.get(storagePath);
+    if (cached) return cached;
+    try {
+      const [logoBytes] = await getBucket().file(storagePath).download();
+      const { data: pixels, info } = await sharp(logoBytes).rotate().ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+      const { width, height, channels } = info;
+      const visited = new Uint8Array(width * height);
+      const queue = new Uint32Array(width * height);
+      let head = 0;
+      let tail = 0;
+      const isBackground = (index) => {
+        const offset = index * channels;
+        const red = pixels[offset];
+        const green = pixels[offset + 1];
+        const blue = pixels[offset + 2];
+        const alpha = pixels[offset + 3];
+        if (alpha === 0) return true;
+        const low = Math.min(red, green, blue);
+        const high = Math.max(red, green, blue);
+        return low > 180 && high - low < 18;
+      };
+      const addBackgroundPixel = (index) => {
+        if (index < 0 || index >= width * height || visited[index] || !isBackground(index)) return;
+        visited[index] = 1;
+        queue[tail++] = index;
+      };
+      for (let x = 0; x < width; x++) {
+        addBackgroundPixel(x);
+        addBackgroundPixel((height - 1) * width + x);
+      }
+      for (let y = 0; y < height; y++) {
+        addBackgroundPixel(y * width);
+        addBackgroundPixel(y * width + width - 1);
+      }
+      while (head < tail) {
+        const index = queue[head++];
+        pixels[index * channels + 3] = 0;
+        const x = index % width;
+        if (x > 0) addBackgroundPixel(index - 1);
+        if (x + 1 < width) addBackgroundPixel(index + 1);
+        if (index >= width) addBackgroundPixel(index - width);
+        if (index + width < width * height) addBackgroundPixel(index + width);
+      }
+      let left = width, top = height, right = -1, bottom = -1;
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          if (pixels[(y * width + x) * channels + 3] === 0) continue;
+          left = Math.min(left, x);
+          top = Math.min(top, y);
+          right = Math.max(right, x);
+          bottom = Math.max(bottom, y);
+        }
+      }
+      if (right < left || bottom < top) return null;
+      const logo = await sharp(pixels, { raw: info })
+        .extract({ left, top, width: right - left + 1, height: bottom - top + 1 })
+        .resize(56, 56, {
+        fit: 'contain',
+        background: { r: 255, g: 255, b: 255, alpha: 0 },
+      }).png().toBuffer();
+      const svg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="80" height="100" viewBox="0 0 80 100"><path d="M40 97C32 86 6 58 6 36a34 34 0 1 1 68 0c0 22-26 50-34 61Z" fill="#fff" stroke="#48C84F" stroke-width="3"/><circle cx="40" cy="34" r="30" fill="#fff"/><image href="data:image/png;base64,${logo.toString('base64')}" x="19" y="9" width="42" height="50" preserveAspectRatio="xMidYMid meet"/></svg>`);
+      const marker = await sharp(svg).png().toBuffer();
+      if (projectMapMarkerCache.size >= 100) {
+        projectMapMarkerCache.delete(projectMapMarkerCache.keys().next().value);
+      }
+      projectMapMarkerCache.set(storagePath, marker);
+      return marker;
+    } catch (error) {
+      logger.warn('Action-owner map logo could not be rendered', { error: error.message });
+      return null;
+    }
+  };
   const treeProjectActions = createTreeProjectActions({ db, getBucket });
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 8 * 1024 * 1024, files: 1, fields: 1, fieldSize: 16 * 1024 } });
   router.use(async (req, _res, next) => {
@@ -154,11 +243,17 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
       fail(422, 'This project does not have a valid map location.');
     }
+    const ownerOrg = project.orgId
+      ? await db.collection('organizations').doc(project.orgId).get()
+      : null;
+    const ownerMarker = ownerOrg?.exists
+      ? await actionOwnerMapMarker(ownerOrg.data())
+      : null;
     const params = new URLSearchParams({
       size: '640x360',
       scale: '2',
       maptype: 'satellite',
-      markers: `color:green|${lat},${lng}`,
+      ...(!ownerMarker ? { markers: `color:green|${lat},${lng}` } : {}),
       key: apiKey,
     });
     const vertices = boundary.vertices;
@@ -224,8 +319,34 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
       logger.error?.('Google Static Maps image request failed', { status: upstream.status, contentType });
       fail(502, 'Google map preview is temporarily unavailable.');
     }
-    const image = Buffer.from(await upstream.arrayBuffer());
+    let image = Buffer.from(await upstream.arrayBuffer());
     if (!image.length || image.length > 5 * 1024 * 1024) fail(502, 'Google map preview could not be generated.');
+    if (ownerMarker) {
+      const [centerLat, centerLng] = (params.get('center') || `${lat},${lng}`).split(',').map(Number);
+      const zoom = Number(params.get('zoom') || 16);
+      const worldSize = 256 * (2 ** zoom);
+      const projectToWorld = (latitude, longitude) => {
+        const boundedLatitude = Math.max(-85.05112878, Math.min(85.05112878, latitude));
+        const sin = Math.sin(boundedLatitude * Math.PI / 180);
+        return {
+          x: (longitude + 180) / 360 * worldSize,
+          y: (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * worldSize,
+        };
+      };
+      const mapCenter = projectToWorld(centerLat, centerLng);
+      const pinPosition = projectToWorld(lat, lng);
+      let deltaX = pinPosition.x - mapCenter.x;
+      if (deltaX > worldSize / 2) deltaX -= worldSize;
+      if (deltaX < -worldSize / 2) deltaX += worldSize;
+      const scale = 2;
+      const markerWidth = 80;
+      const markerHeight = 100;
+      const left = Math.round(640 * scale / 2 + deltaX * scale - markerWidth / 2);
+      const top = Math.round(360 * scale / 2 + (pinPosition.y - mapCenter.y) * scale - markerHeight);
+      if (left >= 0 && top >= 0 && left + markerWidth <= 1280 && top + markerHeight <= 720) {
+        image = await sharp(image).composite([{ input: ownerMarker, left, top }]).png().toBuffer();
+      }
+    }
     res.set('Cache-Control', 'private, max-age=3600');
     res.json({ imageBase64: image.toString('base64'), contentType });
   }));
@@ -251,42 +372,63 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
   const identifierSequences = db.collection('partnerIdentifierSequences');
   const organisationCode = (org, orgId) => String(org?.identifierCode || org?.orgCode || org?.shortCode || org?.code || org?.name || orgId)
     .toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 3) || 'ORG';
-  const projectTypeCode = scope => scope === 'plant_trees' ? 'TRE' : 'WBR';
-  const dateCode = value => new Date(value || Date.now()).toISOString().slice(0, 10).replace(/-/g, '');
   async function projectCountForOrg(orgId) {
     const query = projects.where('orgId', '==', orgId);
     if (typeof query.count === 'function') return (await query.count().get()).data().count;
     return (await query.limit(500).get()).size;
   }
-  async function allocateProjectCode(orgId, scope, createdAt, existingProject = false) {
+  async function projectSequenceFloor(orgCode) {
+    const snapshot = await identifierSequences.where('orgCode', '==', orgCode).get();
+    return Math.max(0, ...snapshot.docs.map(doc => Number.isInteger(doc.data().nextProjectNumber) ? doc.data().nextProjectNumber : 0));
+  }
+  async function allocateProjectCode(orgId, existingProject = false) {
     const orgSnapshot = await db.collection('organizations').doc(orgId).get();
     const code = organisationCode(orgSnapshot.data(), orgId);
-    const sequenceRef = identifierSequences.doc(orgId);
+    const prefixRef = identifierSequences.doc(`prefix_${code}`);
+    const orgRef = identifierSequences.doc(orgId);
     const existingCount = await projectCountForOrg(orgId);
+    const sharedFloor = await projectSequenceFloor(code);
     return db.runTransaction(async tx => {
-      const sequence = await tx.get(sequenceRef);
-      const current = sequence.data() || {};
-      const initial = existingProject ? Math.max(0, existingCount - 1) : existingCount;
-      const number = (Number.isInteger(current.nextProjectNumber) ? current.nextProjectNumber : initial) + 1;
-      tx.set(sequenceRef, { orgCode: current.orgCode || code, nextProjectNumber: number, updatedAt: new Date().toISOString() }, { merge: true });
-      return `${current.orgCode || code}_PRJ${String(number).padStart(5, '0')}_${projectTypeCode(scope)}_${dateCode(createdAt)}`;
+      const [prefixSnapshot, orgSequenceSnapshot] = await tx.getAll(prefixRef, orgRef);
+      const prefixSequence = prefixSnapshot.data() || {};
+      const orgSequence = orgSequenceSnapshot.data() || {};
+      const projectFloor = existingProject ? Math.max(0, existingCount - 1) : existingCount;
+      const number = Math.max(
+        projectFloor,
+        sharedFloor,
+        Number.isInteger(prefixSequence.nextProjectNumber) ? prefixSequence.nextProjectNumber : 0,
+        Number.isInteger(orgSequence.nextProjectNumber) ? orgSequence.nextProjectNumber : 0,
+      ) + 1;
+      const updatedAt = new Date().toISOString();
+      tx.set(prefixRef, { orgCode: code, nextProjectNumber: number, updatedAt }, { merge: true });
+      tx.set(orgRef, { orgCode: code, nextProjectNumber: number, updatedAt }, { merge: true });
+      return `${code}-PRJ${String(number).padStart(5, '0')}`;
     });
   }
   async function ensureProjectCode(ref, project) {
     if (project.projectCode) return project.projectCode;
     const orgSnapshot = await db.collection('organizations').doc(project.orgId).get();
     const code = organisationCode(orgSnapshot.data(), project.orgId);
-    const sequenceRef = identifierSequences.doc(project.orgId);
+    const prefixRef = identifierSequences.doc(`prefix_${code}`);
+    const orgRef = identifierSequences.doc(project.orgId);
     const existingCount = await projectCountForOrg(project.orgId);
+    const sharedFloor = await projectSequenceFloor(code);
     const projectCode = await db.runTransaction(async tx => {
       const currentProject = await tx.get(ref);
       if (currentProject.data()?.projectCode) return currentProject.data().projectCode;
-      const sequence = await tx.get(sequenceRef);
-      const current = sequence.data() || {};
-      const initial = Math.max(0, existingCount - 1);
-      const number = (Number.isInteger(current.nextProjectNumber) ? current.nextProjectNumber : initial) + 1;
-      const allocated = `${current.orgCode || code}_PRJ${String(number).padStart(5, '0')}_${projectTypeCode(project.scope)}_${dateCode(project.createdAt)}`;
-      tx.set(sequenceRef, { orgCode: current.orgCode || code, nextProjectNumber: number, updatedAt: new Date().toISOString() }, { merge: true });
+      const [prefixSnapshot, orgSequenceSnapshot] = await tx.getAll(prefixRef, orgRef);
+      const prefixSequence = prefixSnapshot.data() || {};
+      const orgSequence = orgSequenceSnapshot.data() || {};
+      const number = Math.max(
+        Math.max(0, existingCount - 1),
+        sharedFloor,
+        Number.isInteger(prefixSequence.nextProjectNumber) ? prefixSequence.nextProjectNumber : 0,
+        Number.isInteger(orgSequence.nextProjectNumber) ? orgSequence.nextProjectNumber : 0,
+      ) + 1;
+      const updatedAt = new Date().toISOString();
+      const allocated = `${code}-PRJ${String(number).padStart(5, '0')}`;
+      tx.set(prefixRef, { orgCode: code, nextProjectNumber: number, updatedAt }, { merge: true });
+      tx.set(orgRef, { orgCode: code, nextProjectNumber: number, updatedAt }, { merge: true });
       tx.set(ref, { projectCode: allocated }, { merge: true });
       return allocated;
     });
@@ -300,7 +442,7 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
       const match = /_TRE(\d{7})$/.exec(doc.data().treeCode || '');
       return match ? Number(match[1]) : 0;
     }));
-    const projectPrefix = /^(.+_PRJ\d{5})/.exec(project.projectCode || '')?.[1] || projectRef.id;
+    const projectPrefix = /^(.+[-_]PRJ\d{5})/.exec(project.projectCode || '')?.[1] || projectRef.id;
     const codes = {};
     for (let offset = 0; offset < missing.length; offset += 400) {
       const chunk = missing.slice(offset, offset + 400);
@@ -410,9 +552,11 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
       directory.where('partnerTypes', 'array-contains', type).limit(500).get(),
     ]);
     const docs = new Map([...singleType.docs, ...multipleTypes.docs].map(doc => [doc.id, doc]));
-    res.json({ partners: [...docs.values()]
+    res.set('Cache-Control', 'private, max-age=300, stale-while-revalidate=3600');
+    const partners = await Promise.all([...docs.values()]
       .filter(doc => !doc.data().status || doc.data().status === 'active')
-      .map(doc => ({ id: doc.id, name: doc.data().name || doc.id, description: doc.data().description || '', partnerType: type, orgId: doc.data().orgId || doc.data().organizationId || null })) });
+      .map(async doc => ({ id: doc.id, name: doc.data().name || doc.id, description: doc.data().description || '', partnerType: type, orgId: doc.data().orgId || doc.data().organizationId || null, logoUrl: await resolvedLogoUrl(doc.data()) })));
+    res.json({ partners });
   }));
   router.get('/tree-species', wrap(async (_req, res) => {
     res.json({ species: FACTORS.map(({ id, species, scientificName }) => ({ id, name: species, scientificName })) });
@@ -435,7 +579,7 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
       const built = await buildWaterBodyProject(req.body, { db, orgId, uid: c.uid });
       built.project.actionOwnerOrgName = org.data().name || orgId;
       built.project.departmentId = departmentId;
-      built.project.projectCode = await allocateProjectCode(orgId, built.project.scope, built.project.createdAt || new Date().toISOString());
+      built.project.projectCode = await allocateProjectCode(orgId);
       const ref = await projects.add(built.project);
       await saveProjectRelations(ref, built.project, built.notificationPartners);
       if (built.project.status === 'baseline_pending') {
@@ -609,7 +753,7 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
       csrFinancialYear,
       csrBudget,
       orgId, departmentId, createdByUid: c.uid, createdAt: timestamp, status: 'active',
-      projectCode: await allocateProjectCode(orgId, req.body.scope, timestamp),
+      projectCode: await allocateProjectCode(orgId),
       updatedAt: timestamp,
       ...(boundary ? { boundary } : {}),
     };
@@ -629,7 +773,7 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
     const built = await buildWaterBodyProject(req.body, { db, orgId: current.orgId, uid: req.context.uid, existing: current });
     built.project.actionOwnerOrgName = org.data().name || current.orgId;
     built.project.departmentId = current.departmentId || null;
-    built.project.projectCode = current.projectCode || await allocateProjectCode(current.orgId, current.scope, current.createdAt, true);
+    built.project.projectCode = current.projectCode || await allocateProjectCode(current.orgId, true);
     const changedFields = ['name', 'description', 'locationName', 'waterBodyType', 'totalArea', 'boundary', 'implementationPartnerId', 'supportingPartnerIds', 'assurancePartners', 'startDate', 'endDate', 'isCsr', 'csrFinancialYear', 'csrBudget', 'outcomes']
       .filter(key => JSON.stringify(current[key] ?? null) !== JSON.stringify(built.project[key] ?? null));
     await ref.set(built.project);
@@ -927,11 +1071,11 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
       const creator = v2Creator.exists ? v2Creator.data() : partnerCreator.exists ? partnerCreator.data() : {};
       creatorName = creatorName || creator.displayName || creator.name || '';
       const creatorOrgId = creator.orgId || creator.organizationId || project.orgId;
-      if (!creatorOrganisationName && creatorOrgId) {
+      if (creatorOrgId) {
         const creatorOrg = creatorOrgId === project.orgId
           ? projectOrg
           : (await db.collection('organizations').doc(creatorOrgId).get()).data();
-        creatorOrganisationName = creatorOrg?.name || creatorOrg?.organizationName || '';
+        creatorOrganisationName = creatorOrg?.name || creatorOrg?.organizationName || creatorOrganisationName;
       }
       if (!creatorName) {
         try {
@@ -943,17 +1087,17 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
     const hydratePartner = async (item) => {
       const partner = { ...item };
       let orgId = partner.partnerOrgId || partner.orgId || partner.organizationId || null;
-      if (!orgId && partner.partnerId) {
+      if (partner.partnerId) {
         const directoryEntry = await db.collection('partnerDirectory').doc(partner.partnerId).get();
         const directoryData = directoryEntry.exists ? directoryEntry.data() : {};
-        orgId = directoryData.orgId || directoryData.organizationId || null;
-        partner.logoUrl = partner.logoUrl || directoryData.logoUrl || directoryData.logo || directoryData.imageUrl || null;
+        orgId = orgId || directoryData.orgId || directoryData.organizationId || null;
+        partner.logoUrl = await resolvedLogoUrl(directoryData) || partner.logoUrl || null;
       }
       if (!partner.logoUrl && orgId) {
         const orgEntry = orgId === project.orgId
           ? projectOrgSnapshot
           : await db.collection('organizations').doc(orgId).get();
-        partner.logoUrl = orgEntry?.data()?.logoUrl || null;
+        partner.logoUrl = await resolvedLogoUrl(orgEntry?.data());
       }
       return partner;
     };
@@ -967,10 +1111,15 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
     const supportingPartners = await Promise.all(
       (Array.isArray(project.supportingPartners) ? project.supportingPartners : []).map(hydratePartner),
     );
+    const managedServicePartner = project.managedServicePartnerId
+      ? await hydratePartner({ partnerId: project.managedServicePartnerId, name: project.managedServicePartnerName, partnerType: 'managed_service' })
+      : null;
     const projectResponse = {
       id: ref.id,
       ...project,
-      actionOwnerOrgName: project.actionOwnerOrgName || projectOrg.name || projectOrg.organizationName || project.orgId || '',
+      actionOwnerOrgName: projectOrg.name || projectOrg.organizationName || project.actionOwnerOrgName || project.orgId || '',
+      actionOwnerOrgLogoUrl: await resolvedLogoUrl(projectOrg),
+      managedServicePartnerLogoUrl: managedServicePartner?.logoUrl || null,
       ...(creatorName ? { createdByName: creatorName } : {}),
       ...(creatorOrganisationName ? { createdByOrganisationName: creatorOrganisationName } : {}),
       implementationPartners,
@@ -1052,7 +1201,7 @@ function createPartnerAppRouter({ db = getFirestore(), auth = getPartnerAuth(),
       : typeof treeCollection.count === 'function'
         ? (await treeCollection.count().get()).data().count
         : (await treeCollection.limit(500).get()).size;
-    const projectPrefix = /^(.+_PRJ\d{5})/.exec(project.projectCode || '')?.[1] || ref.id;
+    const projectPrefix = /^(.+[-_]PRJ\d{5})/.exec(project.projectCode || '')?.[1] || ref.id;
     const file = getBucket().file(storagePath);
     // Object paths are immutable (random UUID), so allow the app's private
     // image cache to reuse bytes for one day while still requiring signed URLs.
