@@ -4,21 +4,52 @@ const FACTOR_LIBRARY_VERSION = "PIA-TREE-CARBON-FACTORS-V1";
 const METHODOLOGY_VERSION = "modelled_linear_allocation_v2_provisional_survival";
 const FACTOR_SOURCE =
   "PIA Tree Carbon Impact MVP factor library; conservative planning factors supplied by the product owner (low confidence, not verified credits).";
+const ORIGINAL_FACTOR_SOURCE =
+  "Original modelled assumption (Low confidence); not species-derived. Method informed by CDM AR-TOOL14 v4.2, FSI (1996) volume equations and IPCC 2019 Refinement Vol. 4 Ch. 4";
+const PROVISIONAL_FACTOR_SOURCE =
+  "Provisional estimate by analogy to comparable listed species (Low confidence); pending derivation from FSI (1996) volume equation + Global Wood Density Database v2";
+const FALLBACK_FACTOR_SOURCE =
+  "Generic conservative fallback for unlisted or unidentified species (Low confidence). Method informed by CDM AR-TOOL14 v4.2, FSI (1996) volume equations and IPCC 2019 Refinement Vol. 4 Ch. 4";
 const CREDITING_PERIOD_YEARS = 20;
 const DAYS_PER_YEAR = 365.25;
 const CREDITING_PERIOD_DAYS = CREDITING_PERIOD_YEARS * DAYS_PER_YEAR;
 const DAY_MS = 24 * 60 * 60 * 1000;
-
 const FACTORS = [
-  { id: "TEC-GRANDIS-V1", species: "Teak", scientificName: "Tectona grandis", aliases: ["teak", "tectona grandis"], nativeStatus: "Native / naturalised in India", lifetimeTonnes: 0.5, annualKg: 25, confidence: "Low" },
-  { id: "AZA-INDICA-V1", species: "Neem", scientificName: "Azadirachta indica", aliases: ["neem", "azadirachta indica"], nativeStatus: "Native to Indian subcontinent", lifetimeTonnes: 0.35, annualKg: 17.5, confidence: "Low" },
-  { id: "MAN-INDICA-V1", species: "Mango", scientificName: "Mangifera indica", aliases: ["mango", "mangifera indica"], nativeStatus: "Cultivated / native region", lifetimeTonnes: 0.4, annualKg: 20, confidence: "Low" },
-  { id: "SYZ-CUMINI-V1", species: "Jamun", scientificName: "Syzygium cumini", aliases: ["jamun", "syzygium cumini"], nativeStatus: "Native to Indian subcontinent", lifetimeTonnes: 0.35, annualKg: 17.5, confidence: "Low" },
-  { id: "FIC-RELIGIOSA-V1", species: "Peepal", scientificName: "Ficus religiosa", aliases: ["peepal", "ficus religiosa"], nativeStatus: "Native to Indian subcontinent", lifetimeTonnes: 0.6, annualKg: 30, confidence: "Low" },
-  { id: "FIC-BENGHALENSIS-V1", species: "Banyan", scientificName: "Ficus benghalensis", aliases: ["banyan", "ficus benghalensis"], nativeStatus: "Native to Indian subcontinent", lifetimeTonnes: 0.8, annualKg: 40, confidence: "Low" },
-  { id: "TER-ARJUNA-V1", species: "Arjun", scientificName: "Terminalia arjuna", aliases: ["arjun", "terminalia arjuna"], nativeStatus: "Native to Indian subcontinent", lifetimeTonnes: 0.4, annualKg: 20, confidence: "Low" },
-  { id: "PON-PINNATA-V1", species: "Karanj", scientificName: "Pongamia pinnata", aliases: ["karanj", "pongamia pinnata"], nativeStatus: "Native to Indian subcontinent", lifetimeTonnes: 0.4, annualKg: 20, confidence: "Low" },
-  { id: "DAL-SISSOO-V1", species: "Shisham", scientificName: "Dalbergia sissoo", aliases: ["shisham", "dalbergia sissoo"], nativeStatus: "Native to Indian subcontinent", lifetimeTonnes: 0.45, annualKg: 22.5, confidence: "Low" },
+  { id: "TEC-GRANDIS-V1", species: "Teak", scientificName: "Tectona grandis", aliases: ["teak", "tectona grandis"], nativeStatus: "Native / naturalised in India", lifetimeTonnes: 0.5, annualKg: 25, confidence: "Low", factorBasis: "Original", sourceBasisDescription: ORIGINAL_FACTOR_SOURCE },
+  { id: "AZA-INDICA-V1", species: "Neem", scientificName: "Azadirachta indica", aliases: ["neem", "azadirachta indica"], nativeStatus: "Native to Indian subcontinent", lifetimeTonnes: 0.35, annualKg: 17.5, confidence: "Low", factorBasis: "Original", sourceBasisDescription: ORIGINAL_FACTOR_SOURCE },
+  { id: "MAN-INDICA-V1", species: "Mango", scientificName: "Mangifera indica", aliases: ["mango", "mangifera indica"], nativeStatus: "Cultivated / native region", lifetimeTonnes: 0.4, annualKg: 20, confidence: "Low", factorBasis: "Original", sourceBasisDescription: ORIGINAL_FACTOR_SOURCE },
+  { id: "SYZ-CUMINI-V1", species: "Jamun", scientificName: "Syzygium cumini", aliases: ["jamun", "syzygium cumini"], nativeStatus: "Native to Indian subcontinent", lifetimeTonnes: 0.35, annualKg: 17.5, confidence: "Low", factorBasis: "Original", sourceBasisDescription: ORIGINAL_FACTOR_SOURCE },
+  { id: "FIC-RELIGIOSA-V1", species: "Peepal", scientificName: "Ficus religiosa", aliases: ["peepal", "ficus religiosa"], nativeStatus: "Native to Indian subcontinent", lifetimeTonnes: 0.6, annualKg: 30, confidence: "Low", factorBasis: "Original", sourceBasisDescription: ORIGINAL_FACTOR_SOURCE },
+  { id: "FIC-BENGHALENSIS-V1", species: "Banyan", scientificName: "Ficus benghalensis", aliases: ["banyan", "ficus benghalensis"], nativeStatus: "Native to Indian subcontinent", lifetimeTonnes: 0.8, annualKg: 40, confidence: "Low", factorBasis: "Original", sourceBasisDescription: ORIGINAL_FACTOR_SOURCE },
+  { id: "TER-ARJUNA-V1", species: "Arjun", scientificName: "Terminalia arjuna", aliases: ["arjun", "terminalia arjuna"], nativeStatus: "Native to Indian subcontinent", lifetimeTonnes: 0.4, annualKg: 20, confidence: "Low", factorBasis: "Original", sourceBasisDescription: ORIGINAL_FACTOR_SOURCE },
+  { id: "PON-PINNATA-V1", species: "Karanj", scientificName: "Pongamia pinnata", aliases: ["karanj", "pongamia pinnata"], nativeStatus: "Native to Indian subcontinent", lifetimeTonnes: 0.4, annualKg: 20, confidence: "Low", factorBasis: "Original", sourceBasisDescription: ORIGINAL_FACTOR_SOURCE },
+  { id: "DAL-SISSOO-V1", species: "Shisham", scientificName: "Dalbergia sissoo", aliases: ["shisham", "dalbergia sissoo"], nativeStatus: "Native to Indian subcontinent", lifetimeTonnes: 0.45, annualKg: 22.5, confidence: "Low", factorBasis: "Original", sourceBasisDescription: ORIGINAL_FACTOR_SOURCE },
+  { id: "SHO-ROBUSTA-V1", species: "Sal", scientificName: "Shorea robusta", aliases: ["sal", "shorea robusta"], nativeStatus: "Native", lifetimeTonnes: 0.55, annualKg: 27.5, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "CED-DEODARA-V1", species: "Deodar", scientificName: "Cedrus deodara", aliases: ["deodar", "cedrus deodara"], nativeStatus: "Native", lifetimeTonnes: 0.5, annualKg: 25, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "XYL-XYLOCARPA-V1", species: "Ironwood", scientificName: "Xylia xylocarpa", aliases: ["ironwood", "xylia xylocarpa"], nativeStatus: "Native", lifetimeTonnes: 0.5, annualKg: 25, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "PTE-MARSUPIUM-V1", species: "Vengai", scientificName: "Pterocarpus marsupium", aliases: ["vengai", "pterocarpus marsupium"], nativeStatus: "Native", lifetimeTonnes: 0.45, annualKg: 22.5, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "MAD-LONGIFOLIA-V1", species: "Mahua", scientificName: "Madhuca longifolia", aliases: ["mahua", "madhuca longifolia"], nativeStatus: "Native", lifetimeTonnes: 0.45, annualKg: 22.5, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "ART-HETEROPHYLLUS-V1", species: "Jackfruit", scientificName: "Artocarpus heterophyllus", aliases: ["jackfruit", "artocarpus heterophyllus"], nativeStatus: "Native", lifetimeTonnes: 0.45, annualKg: 22.5, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "TER-TOMENTOSA-V1", species: "Matti", scientificName: "Terminalia tomentosa", aliases: ["matti", "terminalia tomentosa"], nativeStatus: "Native", lifetimeTonnes: 0.45, annualKg: 22.5, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "DAL-LATIFOLIA-V1", species: "Indian rosewood", scientificName: "Dalbergia latifolia", aliases: ["indian rosewood", "dalbergia latifolia"], nativeStatus: "Native", lifetimeTonnes: 0.45, annualKg: 22.5, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "PIN-ROXBURGHII-V1", species: "Chir pine", scientificName: "Pinus roxburghii", aliases: ["chir pine", "pinus roxburghii"], nativeStatus: "Native", lifetimeTonnes: 0.4, annualKg: 20, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "TOO-CILIATA-V1", species: "Toon", scientificName: "Toona ciliata", aliases: ["toon", "toona ciliata"], nativeStatus: "Native", lifetimeTonnes: 0.4, annualKg: 20, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "NEO-CADAMBA-V1", species: "Kadamba", scientificName: "Neolamarckia cadamba", aliases: ["kadamba", "neolamarckia cadamba"], nativeStatus: "Native", lifetimeTonnes: 0.4, annualKg: 20, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "MEL-DUBIA-V1", species: "Melia dubia", scientificName: "Malabar neem", aliases: ["melia dubia", "malabar neem"], nativeStatus: "Native", lifetimeTonnes: 0.4, annualKg: 20, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "PHY-EMBLICA-V1", species: "Amla", scientificName: "Phyllanthus emblica", aliases: ["amla", "phyllanthus emblica"], nativeStatus: "Native", lifetimeTonnes: 0.35, annualKg: 17.5, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "AEG-MARMELOS-V1", species: "Bael", scientificName: "Aegle marmelos", aliases: ["bael", "aegle marmelos"], nativeStatus: "Native", lifetimeTonnes: 0.35, annualKg: 17.5, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "ZIZ-MAURITIANA-V1", species: "Ber", scientificName: "Ziziphus mauritiana", aliases: ["ber", "ziziphus mauritiana"], nativeStatus: "Native", lifetimeTonnes: 0.3, annualKg: 15, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "VAC-NILOTICA-V1", species: "Babool", scientificName: "Vachellia nilotica", aliases: ["babool", "vachellia nilotica"], nativeStatus: "Native", lifetimeTonnes: 0.3, annualKg: 15, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "PRO-CINERARIA-V1", species: "Khejri", scientificName: "Prosopis cineraria", aliases: ["khejri", "prosopis cineraria"], nativeStatus: "Native", lifetimeTonnes: 0.3, annualKg: 15, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "TEC-UNDULATA-V1", species: "Rohida", scientificName: "Tecomella undulata", aliases: ["rohida", "tecomella undulata"], nativeStatus: "Native", lifetimeTonnes: 0.3, annualKg: 15, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "BAU-VARIEGATA-V1", species: "Kachnar", scientificName: "Bauhinia variegata", aliases: ["kachnar", "bauhinia variegata"], nativeStatus: "Native", lifetimeTonnes: 0.3, annualKg: 15, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "SAR-ASOCA-V1", species: "Ashoka", scientificName: "Saraca asoca", aliases: ["ashoka", "saraca asoca"], nativeStatus: "Native", lifetimeTonnes: 0.3, annualKg: 15, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "CAS-FISTULA-V1", species: "Amaltas", scientificName: "Cassia fistula", aliases: ["amaltas", "cassia fistula"], nativeStatus: "Native", lifetimeTonnes: 0.3, annualKg: 15, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "TAM-INDICA-V1", species: "Tamarind", scientificName: "Tamarindus indica", aliases: ["tamarind", "tamarindus indica"], nativeStatus: "Naturalised", lifetimeTonnes: 0.45, annualKg: 22.5, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "SAM-SAMAN-V1", species: "Rain tree", scientificName: "Samanea saman", aliases: ["rain tree", "samanea saman"], nativeStatus: "Introduced", lifetimeTonnes: 0.5, annualKg: 25, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "EUC-SPP-V1", species: "Eucalyptus", scientificName: "Eucalyptus spp.", aliases: ["eucalyptus", "eucalyptus spp"], nativeStatus: "Introduced", lifetimeTonnes: 0.4, annualKg: 20, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "CAS-EQUISETIFOLIA-V1", species: "Casuarina", scientificName: "Casuarina equisetifolia", aliases: ["casuarina", "casuarina equisetifolia"], nativeStatus: "Introduced", lifetimeTonnes: 0.4, annualKg: 20, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
+  { id: "DEL-REGIA-V1", species: "Gulmohar", scientificName: "Delonix regia", aliases: ["gulmohar", "delonix regia"], nativeStatus: "Introduced", lifetimeTonnes: 0.35, annualKg: 17.5, confidence: "Low", factorBasis: "Provisional (analogy)", sourceBasisDescription: PROVISIONAL_FACTOR_SOURCE },
 ];
 const FALLBACK = {
   id: "GLOBAL-TREE-FALLBACK-V1",
@@ -29,6 +60,8 @@ const FALLBACK = {
   lifetimeTonnes: 0.3,
   annualKg: 15,
   confidence: "Low",
+  factorBasis: "Fallback",
+  sourceBasisDescription: FALLBACK_FACTOR_SOURCE,
 };
 const TERMINAL_STAGES = new Set(["dead", "missing", "harvested", "removed"]);
 const round = (value, digits = 6) => Number(value.toFixed(digits));
@@ -107,8 +140,10 @@ function makeSummary(projectId, records, calculatedAt) {
       factorVersion: FACTOR_LIBRARY_VERSION,
       lifetimeFactorTco2ePerSurvivingTree: factor.lifetimeTonnes,
       annualizedKgCo2ePerSurvivingTreePerYear: factor.annualKg,
+      factorBasis: factor.factorBasis,
+      sourceBasisDescription: factor.sourceBasisDescription,
       confidence: factor.confidence,
-      source: FACTOR_SOURCE,
+      source: factor.sourceBasisDescription || FACTOR_SOURCE,
       plantedCount,
       verifiedSurvivingCount: validSurvival ? surviving : null,
       assumedSurvivingCount: eligible ? assumedSurviving : null,
@@ -132,7 +167,9 @@ function makeSummary(projectId, records, calculatedAt) {
         nativeStatus: factor.nativeStatus,
         factorId: factor.id,
         factorVersion: FACTOR_LIBRARY_VERSION,
-        source: FACTOR_SOURCE,
+        factorBasis: factor.factorBasis,
+        sourceBasisDescription: factor.sourceBasisDescription,
+        source: factor.sourceBasisDescription || FACTOR_SOURCE,
         confidence: factor.confidence,
         lifetimeTonnesPerSurvivingTree: factor.lifetimeTonnes,
         annualizedKgPerSurvivingTreePerYear: factor.annualKg,

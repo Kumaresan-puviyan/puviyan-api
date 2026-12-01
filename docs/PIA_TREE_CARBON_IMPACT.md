@@ -33,9 +33,37 @@ Factors below are conservative, low-confidence MVP planning values provided by t
 | Arjun | *Terminalia arjuna* | 0.40 | 20 | `TER-ARJUNA-V1` |
 | Karanj | *Pongamia pinnata* | 0.40 | 20 | `PON-PINNATA-V1` |
 | Shisham | *Dalbergia sissoo* | 0.45 | 22.5 | `DAL-SISSOO-V1` |
+| Sal | *Shorea robusta* | 0.55 | 27.5 | `SHO-ROBUSTA-V1` |
+| Deodar | *Cedrus deodara* | 0.50 | 25 | `CED-DEODARA-V1` |
+| Ironwood | *Xylia xylocarpa* | 0.50 | 25 | `XYL-XYLOCARPA-V1` |
+| Vengai | *Pterocarpus marsupium* | 0.45 | 22.5 | `PTE-MARSUPIUM-V1` |
+| Mahua | *Madhuca longifolia* | 0.45 | 22.5 | `MAD-LONGIFOLIA-V1` |
+| Jackfruit | *Artocarpus heterophyllus* | 0.45 | 22.5 | `ART-HETEROPHYLLUS-V1` |
+| Matti | *Terminalia tomentosa* | 0.45 | 22.5 | `TER-TOMENTOSA-V1` |
+| Indian rosewood | *Dalbergia latifolia* | 0.45 | 22.5 | `DAL-LATIFOLIA-V1` |
+| Chir pine | *Pinus roxburghii* | 0.40 | 20 | `PIN-ROXBURGHII-V1` |
+| Toon | *Toona ciliata* | 0.40 | 20 | `TOO-CILIATA-V1` |
+| Kadamba | *Neolamarckia cadamba* | 0.40 | 20 | `NEO-CADAMBA-V1` |
+| Melia dubia | *Malabar neem* | 0.40 | 20 | `MEL-DUBIA-V1` |
+| Amla | *Phyllanthus emblica* | 0.35 | 17.5 | `PHY-EMBLICA-V1` |
+| Bael | *Aegle marmelos* | 0.35 | 17.5 | `AEG-MARMELOS-V1` |
+| Ber | *Ziziphus mauritiana* | 0.30 | 15 | `ZIZ-MAURITIANA-V1` |
+| Babool | *Vachellia nilotica* | 0.30 | 15 | `VAC-NILOTICA-V1` |
+| Khejri | *Prosopis cineraria* | 0.30 | 15 | `PRO-CINERARIA-V1` |
+| Rohida | *Tecomella undulata* | 0.30 | 15 | `TEC-UNDULATA-V1` |
+| Kachnar | *Bauhinia variegata* | 0.30 | 15 | `BAU-VARIEGATA-V1` |
+| Ashoka | *Saraca asoca* | 0.30 | 15 | `SAR-ASOCA-V1` |
+| Amaltas | *Cassia fistula* | 0.30 | 15 | `CAS-FISTULA-V1` |
+| Tamarind | *Tamarindus indica* | 0.45 | 22.5 | `TAM-INDICA-V1` |
+| Rain tree | *Samanea saman* | 0.50 | 25 | `SAM-SAMAN-V1` |
+| Eucalyptus | *Eucalyptus spp.* | 0.40 | 20 | `EUC-SPP-V1` |
+| Casuarina | *Casuarina equisetifolia* | 0.40 | 20 | `CAS-EQUISETIFOLIA-V1` |
+| Gulmohar | *Delonix regia* | 0.35 | 17.5 | `DEL-REGIA-V1` |
 | Global fallback | Unknown species | 0.30 | 15 | `GLOBAL-TREE-FALLBACK-V1` |
 
 Each factor release is immutable and identified by `PIA-TREE-CARBON-FACTORS-V1`. A later factor update must use a new version and factor IDs; saved snapshots retain their original inputs, factor version/source, outputs, and timestamp.
+
+Each factor response includes `factorBasis` and `sourceBasisDescription` copied from the species factor table. The first nine species use the `Original` source description. The added species use the `Provisional (analogy)` source description. Unknown species use the `Fallback` source description.
 
 ## Survival verification
 
