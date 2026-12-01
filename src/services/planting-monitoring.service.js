@@ -191,13 +191,7 @@ function createPlantingMonitoring({
         createdAt: stamp(),
       });
   }
-  async function requestAssessment(
-    projectId,
-    treeId,
-    obsId,
-    photos,
-    baseline,
-  ) {
+  async function requestAssessment(projectId, treeId, obsId, photos, baseline) {
     let assessmentPhotos = photos.map((p) => ({
       buffer: p.buffer,
       contentType: p.contentType,
@@ -230,12 +224,7 @@ function createPlantingMonitoring({
       };
     }
   }
-  async function saveAssessment(
-    projectId,
-    treeId,
-    obsId,
-    result,
-  ) {
+  async function saveAssessment(projectId, treeId, obsId, result) {
     // AI is advisory: it can never write approval, growth measurements or planting coordinates.
     const allowed = ["not_configured", "unavailable", "completed"];
     if (!result || !allowed.includes(result.status))
@@ -255,7 +244,9 @@ function createPlantingMonitoring({
         ? result.speciesSuggestions.slice(0, 1)
         : [],
       familySuggestions: Array.isArray(result.familySuggestions)
-        ? result.familySuggestions.filter((v) => typeof v === "string").slice(0, 1)
+        ? result.familySuggestions
+            .filter((v) => typeof v === "string")
+            .slice(0, 1)
         : [],
       providerDiagnostics: Array.isArray(result.providerDiagnostics)
         ? result.providerDiagnostics
@@ -266,7 +257,8 @@ function createPlantingMonitoring({
       visiblePlant:
         typeof result.visiblePlant === "boolean" ? result.visiblePlant : null,
       visiblePlantCount:
-        Number.isInteger(result.visiblePlantCount) && result.visiblePlantCount >= 0
+        Number.isInteger(result.visiblePlantCount) &&
+        result.visiblePlantCount >= 0
           ? Math.min(result.visiblePlantCount, 50)
           : null,
       likelyStage:
@@ -281,10 +273,10 @@ function createPlantingMonitoring({
     };
     const treeRef = projects.doc(projectId).collection("trees").doc(treeId);
     await Promise.all([
-      treeRef.collection("observations").doc(obsId).set(
-        { aiAssessment: safe },
-        { merge: true },
-      ),
+      treeRef
+        .collection("observations")
+        .doc(obsId)
+        .set({ aiAssessment: safe }, { merge: true }),
       treeRef.set(
         {
           aiAssessment: safe,
@@ -311,7 +303,12 @@ function createPlantingMonitoring({
       );
       const pages = await Promise.all(
         bounds.map(([start, end]) =>
-          locations.orderBy("geohash").startAt(start).endAt(end).limit(100).get(),
+          locations
+            .orderBy("geohash")
+            .startAt(start)
+            .endAt(end)
+            .limit(100)
+            .get(),
         ),
       );
       const candidates = new Set();
@@ -322,14 +319,21 @@ function createPlantingMonitoring({
             point.projectId === projectId &&
             point.treeId !== treeId &&
             distance(location, point) <= 2
-          ) candidates.add(point.treeId);
+          )
+            candidates.add(point.treeId);
         }
       }
       const matches = [];
       for (const candidateId of candidates) {
-        const candidateRef = projects.doc(projectId).collection("trees").doc(candidateId);
+        const candidateRef = projects
+          .doc(projectId)
+          .collection("trees")
+          .doc(candidateId);
         const candidate = await candidateRef.get();
-        if (candidate.exists && candidate.data().plantFamily === safe.familySuggestions[0]) {
+        if (
+          candidate.exists &&
+          candidate.data().plantFamily === safe.familySuggestions[0]
+        ) {
           matches.push(candidateRef);
         }
       }
@@ -347,11 +351,17 @@ function createPlantingMonitoring({
           const docs = await Promise.all(refs.map((ref) => tx.get(ref)));
           docs.forEach((doc, index) => {
             if (!doc.exists) return;
-            tx.set(refs[index], {
-              flags: [...new Set([...(doc.data().flags || []), duplicateFlag])],
-              sameLocationFamilyMatch: true,
-              updatedAt: stamp(),
-            }, { merge: true });
+            tx.set(
+              refs[index],
+              {
+                flags: [
+                  ...new Set([...(doc.data().flags || []), duplicateFlag]),
+                ],
+                sameLocationFamilyMatch: true,
+                updatedAt: stamp(),
+              },
+              { merge: true },
+            );
           });
         });
         safe.flags = [...new Set([...safe.flags, duplicateFlag])];
@@ -462,7 +472,10 @@ function createPlantingMonitoring({
             if (data.accuracyMeters > 20) flags.push("gps_accuracy_over_20m");
             if (data.locationSource === "map_corrected")
               flags.push("phone_gps_unavailable_project_pin_used");
-            if (data.vegetationCoveragePercent != null && data.vegetationCoveragePercent < 80)
+            if (
+              data.vegetationCoveragePercent != null &&
+              data.vegetationCoveragePercent < 80
+            )
               flags.push("low_vegetation_coverage");
             if (boundaryStatus === "outside") {
               flags.push("outside_project_boundary");
@@ -495,8 +508,12 @@ function createPlantingMonitoring({
               perceptualHash: photos[0].perceptualHash,
             };
             const createdAt = stamp();
-            const treeSequence = Number.isInteger(project.treeSequence) ? project.treeSequence + 1 : 1;
-            const projectPrefix = /^(.+_PRJ\d{5})/.exec(project.projectCode || "")?.[1] || projectId;
+            const treeSequence = Number.isInteger(project.treeSequence)
+              ? project.treeSequence + 1
+              : 1;
+            const projectPrefix =
+              /^(.+_PRJ\d{5})/.exec(project.projectCode || "")?.[1] ||
+              projectId;
             const treeCode = `${projectPrefix}_TRE${String(treeSequence).padStart(7, "0")}`;
             const root = {
               ...data,
@@ -545,7 +562,11 @@ function createPlantingMonitoring({
             };
             tx.create(ref, root);
             tx.create(obsRef, obs);
-            tx.set(projectRef, { treeSequence, piaTreeCarbonImpactDirty: true }, { merge: true });
+            tx.set(
+              projectRef,
+              { treeSequence, piaTreeCarbonImpactDirty: true },
+              { merge: true },
+            );
             tx.create(locations.doc(pointId), {
               ...point,
               geohash: geohashForLocation([data.latitude, data.longitude]),
@@ -626,8 +647,16 @@ function createPlantingMonitoring({
           Date.parse(
             tree.data().nextCheckDueAt || dueAt(tree.data().capturedAt, 30),
           ) < now().getTime(),
-        canObserve: context.canWrite && (!context.collaborations?.[p.data().orgId] || (context.providerCanWrite && context.collaborations[p.data().orgId] === 'write')),
-        canReview: canReview(context) && (!context.collaborations?.[p.data().orgId] || (context.providerCanWrite && context.collaborations[p.data().orgId] === 'write')),
+        canObserve:
+          context.canWrite &&
+          (!context.collaborations?.[p.data().orgId] ||
+            (context.providerCanWrite &&
+              context.collaborations[p.data().orgId] === "write")),
+        canReview:
+          canReview(context) &&
+          (!context.collaborations?.[p.data().orgId] ||
+            (context.providerCanWrite &&
+              context.collaborations[p.data().orgId] === "write")),
         aiConfigured:
           process.env.PLANTING_AI_ENABLED === "true" &&
           !!process.env.GEMINI_API_KEY,
@@ -728,7 +757,10 @@ function createPlantingMonitoring({
             if (data.accuracyMeters > 20) flags.push("gps_accuracy_over_20m");
             if (data.locationSource === "map_corrected")
               flags.push("phone_gps_unavailable_project_pin_used");
-            if (data.vegetationCoveragePercent != null && data.vegetationCoveragePercent < 80)
+            if (
+              data.vegetationCoveragePercent != null &&
+              data.vegetationCoveragePercent < 80
+            )
               flags.push("low_vegetation_coverage");
             if (boundaryStatus === "outside") {
               flags.push("outside_project_boundary");
@@ -745,17 +777,18 @@ function createPlantingMonitoring({
               flags.push("ai_validation_unavailable");
               validationRemarks.push("ai_validation_unavailable");
             }
-            const plantedCount = tree.kind === "seed_spot"
-              ? Number(tree.seedCount || 0)
-              : 1;
-            if (data.survivingCount != null && data.survivingCount > plantedCount)
+            const plantedCount =
+              tree.kind === "seed_spot" ? Number(tree.seedCount || 0) : 1;
+            if (
+              data.survivingCount != null &&
+              data.survivingCount > plantedCount
+            )
               flags.push("surviving_count_exceeds_planted");
             if (data.photoSource !== "camera")
               flags.push("gallery_capture_unverified");
             if (data.vegetationCoverageOverride)
               flags.push("low_vegetation_coverage_override");
-            if (displacement > 25)
-              flags.push("location_displacement_over_25m");
+            if (displacement > 25) flags.push("location_displacement_over_25m");
             if (displacement > 5 || data.accuracyMeters > 5)
               flags.push("location_match_uncertain");
             if (similar(photos[0].perceptualHash, tree.perceptualHash))
@@ -877,7 +910,9 @@ function createPlantingMonitoring({
             : {}),
         });
         if (body.decision === "approved") {
-          const terminal = ["dead", "missing", "harvested", "removed"].includes(old.stage);
+          const terminal = ["dead", "missing", "harvested", "removed"].includes(
+            old.stage,
+          );
           const previousSurvivalAt = tree.data().latestVerifiedSurvivalAt;
           if (
             (terminal || old.survivingCount != null) &&
@@ -892,10 +927,14 @@ function createPlantingMonitoring({
               latestVerifiedSurvivalReviewedByUid: context.uid,
               latestVerifiedSurvivingCount: terminal
                 ? 0
-                : old.survivingCount ?? null,
+                : (old.survivingCount ?? null),
             });
           }
-          tx.set(projectRef, { piaTreeCarbonImpactDirty: true }, { merge: true });
+          tx.set(
+            projectRef,
+            { piaTreeCarbonImpactDirty: true },
+            { merge: true },
+          );
         }
         const last = tree.data().lastApprovedObservationAt;
         if (
@@ -976,7 +1015,11 @@ function createPlantingMonitoring({
       });
     },
     async confirmSpecies(context, projectId, treeId, body = {}) {
-      const suggestion = text(body.speciesSuggestion, "Species suggestion", 150);
+      const suggestion = text(
+        body.speciesSuggestion,
+        "Species suggestion",
+        150,
+      );
       const projectRef = projects.doc(id(projectId));
       const ref = projectRef.collection("trees").doc(id(treeId));
       return db.runTransaction(async (tx) => {
@@ -985,7 +1028,10 @@ function createPlantingMonitoring({
         if (!doc.exists) fail(404, "Planting not found.");
         const tree = doc.data();
         if (tree.createdByUid !== context.uid && !canReview(context))
-          fail(403, "Only the recorder or an organisation reviewer can confirm species.");
+          fail(
+            403,
+            "Only the recorder or an organisation reviewer can confirm species.",
+          );
         const species = suggestion.replace(/\s+\(\d+%\)$/, "");
         const suggestions = tree.aiAssessment?.speciesSuggestions || [];
         const source = suggestions.includes(suggestion)
@@ -1066,7 +1112,40 @@ function createPlantingMonitoring({
       const capturedAt = validDate(body.capturedAt, "Source capture time");
       if (Date.parse(capturedAt) > now().getTime() + 5 * 60000)
         fail(400, "Source images cannot be dated in the future.");
-      const bbox = body.bbox;
+      const p = await projectRef.get();
+      assertProject(context, p.exists ? p.data() : null, true);
+      const project = p.data();
+      let bbox = body.bbox;
+      if (bbox == null && body.source === "drone") {
+        const boundary = project.boundary;
+        const vertices = Array.isArray(boundary?.vertices)
+          ? boundary.vertices
+          : [];
+        if (vertices.length > 0) {
+          const latitudes = vertices.map((point) => point.latitude);
+          const longitudes = vertices.map((point) => point.longitude);
+          bbox = [
+            Math.min(...longitudes),
+            Math.min(...latitudes),
+            Math.max(...longitudes),
+            Math.max(...latitudes),
+          ];
+        } else if (boundary?.center && Number.isFinite(boundary.radiusMeters)) {
+          const latitude = boundary.center.latitude;
+          const longitude = boundary.center.longitude;
+          const latDelta = boundary.radiusMeters / 111320;
+          const lngDelta =
+            boundary.radiusMeters /
+            (111320 *
+              Math.max(0.01, Math.abs(Math.cos((latitude * Math.PI) / 180))));
+          bbox = [
+            longitude - lngDelta,
+            latitude - latDelta,
+            longitude + lngDelta,
+            latitude + latDelta,
+          ];
+        }
+      }
       if (!Array.isArray(bbox) || bbox.length !== 4)
         fail(400, "Supply a geographic footprint [west, south, east, north].");
       number(bbox[0], "west longitude", -180, 180);
@@ -1086,11 +1165,20 @@ function createPlantingMonitoring({
           "Image provider or camera name",
           150,
         ),
-        notes = body.notes ? text(body.notes, "Notes", 1500) : "";
+        notes = body.notes ? text(body.notes, "Notes", 1500) : "",
+        caption = body.caption ? text(body.caption, "Caption", 500) : "",
+        stage = body.stage ?? body.verificationStage ?? null;
+      if (
+        stage != null &&
+        (body.source !== "drone" ||
+          !["baseline", "progress", "after_work"].includes(stage))
+      )
+        fail(
+          400,
+          "Choose Baseline, Progress or After work for the drone survey stage.",
+        );
       const inspected = await inspectPhoto(photo),
-        ref = projectRef.collection("remoteEvidence").doc(body.recordId),
-        p = await projectRef.get();
-      assertProject(context, p.exists ? p.data() : null, true);
+        ref = projectRef.collection("remoteEvidence").doc(body.recordId);
       const fingerprint = sha(
         JSON.stringify({
           source: body.source,
@@ -1099,10 +1187,12 @@ function createPlantingMonitoring({
           resolutionMeters,
           sourceName,
           notes,
+          caption,
+          stage,
         }) + inspected.sha256,
       );
       return storePhotos(
-        p.data(),
+        project,
         projectId,
         "remote",
         ref.id,
@@ -1123,10 +1213,12 @@ function createPlantingMonitoring({
             tx.create(ref, {
               source: body.source,
               sourceName,
+              ...(stage ? { stage } : {}),
               capturedAt,
               bbox,
               resolutionMeters,
               notes,
+              caption,
               storagePath: paths[0],
               fingerprint,
               createdByUid: context.uid,
